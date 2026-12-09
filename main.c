@@ -126,6 +126,8 @@
 
 volatile uint16_t adc_valor = 0;
 volatile uint8_t indice_fase = 0;
+volatile uint32_t contador = 0;
+volatile uint32_t limite = 0;
 
 void initSys(void)
 {
@@ -200,11 +202,9 @@ void initTimer0(void)
 	GPTMCTL0 &= ~(0x00000001); // Deshabilito el timer para configurarlo (requerimiento de fabricante)
 	GPTMCFG0 &= 0xFFFFFFF8; // Timer de 32 bits
 	GPTMTAMR0 = (GPTMTAMR0 & 0xFFFFFFFC) | 0x00000002; // Modo de timer periódico
-	GPTMTAILR0 = 0x00000010; // LOAD = 16 -> Clock de 16MHz a 16 cuentas => delayMicro(microsegundos) 
+	GPTMTAILR0 = 15999; // LOAD = 16 -> Clock de 16MHz a 16 cuentas => delayMilis(milisegundos) 
 	GPTMIMR0 |= 0x00000001; // Habilito interrupciones
 	NVIC_EN0 = (1 << 19); // Habilito la interrupción 19 (Timer 0A) en el NVIC
-	// Probablemente sea mejor activarlo en la funcion delay(), por lo que ahora solo realizo la inicialización
-	// GPTMCTL0 |= 0x00000001; // Habilito el timer
 }
 
 // Inicialización del timer 1 -> Open-loop del BLDC
@@ -218,7 +218,7 @@ void initTimer1(void)
 	GPTMCTL1 &= ~(0x00000001); // Deshabilito el timer para configurarlo (requerimiento de fabricante)
 	GPTMCFG1 &= 0xFFFFFFF8; // Timer de 32 bits
 	GPTMTAMR1 = (GPTMTAMR1 & 0xFFFFFFFC) | 0x00000002; // Modo de timer periódico
-	GPTMTAILR1 = 0x000019C8; // 6600 clocks, es decir velocidad al 50% (suponiendo velocidad máxima de 200Hz, y como son 6 ciclos es 1200Hz, que serían unos 13200 clocks a 16MHz) 
+	GPTMTAILR1 = 0x000019C8; // solo valor inicial: 6600 clocks, es decir velocidad al 50% (suponiendo velocidad máxima de 200Hz, y como son 6 ciclos es 1200Hz, que serían unos 13200 clocks a 16MHz) 
 	GPTMIMR1 |= 0x00000001; // Habilito interrupciones
 	NVIC_EN0 = (1 << 21); // Habilito la interrupción 21 (Timer 1A) en el NVIC
 	GPTMCTL1 |= 0x00000001; // Habilito el timer
@@ -248,29 +248,6 @@ void initPWM(void)
 	PWM2LOAD = (PWM2LOAD & 0xFFFF0000) | 0x000001F3; // Definido un LOAD de 499 para un PWM de 32kHz -> 16MHz / 32kHz - 1 = 499
 	PWM2CTL |= 0x00000001;  // Comienza a funcionar el PWM2
 }
-
-void setPWMLoad(uint32_t adc)
-{
-	
-	if (adc >= 4000) 
-	{
-		adc = 4000; // Damos un poco de rango para no llegar a duty de 100% y descargar capacidad de bootstrap (duty_max ≈ 98%)
-	} else if(adc <= 100)
-	{
-		adc = 0;  // Damos un par de rango para no llegar a duty de 0% y descargar capacidad de bootstrap (duty_max ≈ 2.5%)
-	}
-	
-	uint32_t duty = (adc * 100) >> 12;
-
-	if(duty != 0){
-		uint32_t comparador = 499 - 499 * duty / 100; // Este es el valor del comparador
-		PWM0CMPA = (PWM0CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PB7
-		PWM1CMPA = (PWM1CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PB5
-		PWM2CMPA = (PWM2CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PE4
-	}
-
-}
-
 
 void highA(void)
 {	
@@ -358,6 +335,31 @@ uint32_t leerADC(void)
     return valor;
 }
 
+void setPWMLoad(uint32_t adc)
+{
+	/* DESCOMENTAR PARA HACER EL CLOSE LOOP
+	if (adc >= 4000) 
+	{
+		adc = 4000; // Damos un poco de rango para no llegar a duty de 100% y descargar capacidad de bootstrap (duty_max ≈ 98%)
+	} else if(adc <= 100)
+	{
+		adc = 100;  // Damos un poco de rango para no llegar a duty de 0% y descargar capacidad de bootstrap (duty_max ≈ 2%)
+	}
+	
+	uint32_t duty = (adc * 100) >> 12; // Multiplico el adc por 100 para pasarlo a porcentaje y luego lo desplazo 12 posiciones (ADCMAX = 4096 = 2^12)
+	*/
+	
+	uint32_t duty = 18;
+
+	if(duty != 0){
+		uint32_t comparador = 499 - 499 * duty / 100; // Este es el valor del comparador
+		PWM0CMPA = (PWM0CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PB7
+		PWM1CMPA = (PWM1CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PB5
+		PWM2CMPA = (PWM2CMPA & 0xFFFF0000) | comparador; // duty = 0.5 en PE4
+	}
+
+}
+
 void setTimerLoad(uint32_t adc)
 {	
 	// Como el valor de clocks tiene que ser inversamente proporcional al valor del ADC, establecemos la ecuación CLKS = K / ADC,
@@ -369,20 +371,27 @@ void setTimerLoad(uint32_t adc)
 	{
 		adc = 4000;
 	}
-	else if(adc <= 100)
+	else if(adc <= 850)
 	{
-		adc = 0;
+		adc = 850;
 	}
 
-	if(adc == 0)
-	{
-		GPTMTAILR1 = 0x00F42400; // Vuelve a revisar cada un segundo si se arranca el motor
-	} else
-	{
-		uint32_t clocks = 54600000 / adc; 
-		GPTMTAILR1 = clocks;
-	}
+	uint32_t clocks = 54600000 / adc; 
+	GPTMTAILR1 = clocks;
 	
+}
+
+void delayMilis(uint32_t milisegundos){
+	
+	limite = milisegundos;
+	contador = 0;
+	
+	GPTMCTL0 |= 0x00000001;
+
+	while(contador < limite);
+
+	GPTMCTL0 &= ~(0x00000001);
+
 }
 
 int main(void)
@@ -398,8 +407,7 @@ int main(void)
 	while(1)
 	{
 		adc_valor = leerADC();
-		setPWMLoad(adc_valor);
-		
+		// setPWMLoad(adc_valor);	DESCOMENTAR PARA EL CLOSE LOOP
 	}
 	
 	return 0;
@@ -410,61 +418,59 @@ int main(void)
 
 void Timer0AHandler (void){
 
+	contador += 1;
+
+	GPTMICR0 = 0x00000001;
+
 }
 
 void Timer1AHandler (void){
 
 	setTimerLoad(adc_valor);
 	
-	if(adc_valor <= 100)
+	switch (indice_fase) 
 	{
-		allOff();
-	} else
-	{
-		switch (indice_fase) 
-		{
-			case 0:
-				highA();
-				lowB();
-				indice_fase += 1;
-				break;
+		case 0:
+			highA();
+			lowB();
+			indice_fase += 1;
+			break;
 
-			case 1:
-				highA();
-				lowC();
-				indice_fase += 1;
-				break;
+		case 1:
+			highA();
+			lowC();
+			indice_fase += 1;
+			break;
 
-			case 2:
-				highB();
-				lowC();
-				indice_fase += 1;
-				break;
+		case 2:
+			highB();
+			lowC();
+			indice_fase += 1;
+			break;
 
-			case 3:
-				highB();
-				lowA();
-				indice_fase += 1;
-				break;
+		case 3:
+			highB();
+			lowA();
+			indice_fase += 1;
+			break;
 
-			case 4:
-				highC();
-				lowA();
-				indice_fase += 1;
-				break;
+		case 4:
+			highC();
+			lowA();
+			indice_fase += 1;
+			break;
 
-			case 5:
-				highC();
-				lowB();
-				indice_fase = 0;
-				break;
+		case 5:
+			highC();
+			lowB();
+			indice_fase = 0;
+			break;
 
-			default:
-				highC();
-				lowB();
-				indice_fase = 0;
-				break;
-		}
+		default:
+			highC();
+			lowB();
+			indice_fase = 0;
+			break;
 	}
 
 	GPTMICR1 = 0x00000001;
