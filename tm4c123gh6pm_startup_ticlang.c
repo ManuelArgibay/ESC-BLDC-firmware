@@ -19,6 +19,7 @@ extern uint32_t __STACK_END;    /* fin del stack, lo define el linker */
 // Se hace un extern para que se pueda utilizar esta función dentro del main.c
 extern void Timer0AHandler(void);
 extern void Timer1AHandler(void);
+extern void PWM0Gen0Handler(void);
 
 #define NUM_VECTORES 155        /* 16 del núcleo + 139 del TM4C123GH6PM */
 
@@ -39,6 +40,7 @@ void (* const g_pfnVectors[NUM_VECTORES])(void) =
     [16 ... NUM_VECTORES - 1] = IntDefaultHandler,  /* Interrupciones de periféricos */
     
     // Tabla de vectores en la página 104 del datasheet del micro
+    [26] = PWM0Gen0Handler,     /* IRQ 10: PWM0 Generador 0 -> muestreo de la BEMF */
     [35] = Timer0AHandler,
     [37] = Timer1AHandler
 };
@@ -48,7 +50,20 @@ void ResetISR(void)
     _c_int00();                 /* también habilita la FPU */
 }
 
+/* Apaga los 6 transistores. Si el micro falla con el motor alimentado, sin esto se
+ * quedarían encendidos un high-side y un low-side: corriente continua por el motor parado.
+ * Solo toca un periférico si su reloj está activo (si no, el acceso daría otro fallo). */
+static void apagarPuente(void)
+{
+    uint32_t gpios = *((volatile uint32_t *) 0x400FE608);                   /* RCGCGPIO */
+    if (*((volatile uint32_t *) 0x400FE640) & 0x01)                         /* RCGCPWM: PWM0 */
+        *((volatile uint32_t *) 0x40028008) &= ~0x0000001A;                 /* PWMENABLE: PB5, PE4, PB7 */
+    if (gpios & 0x08) *((volatile uint32_t *) (0x40007000 + (0x01 << 2))) = 0; /* PD0: low A */
+    if (gpios & 0x02) *((volatile uint32_t *) (0x40005000 + (0x08 << 2))) = 0; /* PB3: low B */
+    if (gpios & 0x20) *((volatile uint32_t *) (0x40025000 + (0x04 << 2))) = 0; /* PF2: low C */
+}
+
 /* Si al pausar el debugger te encuentras en alguna de estas, el micro ha fallado */
-static void NmiSR(void)             { while (1); }
-static void FaultISR(void)          { while (1); }
-static void IntDefaultHandler(void) { while (1); }
+static void NmiSR(void)             { apagarPuente(); while (1); }
+static void FaultISR(void)          { apagarPuente(); while (1); }
+static void IntDefaultHandler(void) { apagarPuente(); while (1); }
